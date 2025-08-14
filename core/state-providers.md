@@ -255,6 +255,9 @@ The next examples (one for  Symfony and one for Laravel) uses a [DTO](https://ap
 
 ### Symfony State Provider mechanism
 
+This provider auto-wire the Docrine ORM built-in state providers for single items ([ItemProvider](https://github.com/api-platform/core/blob/main/src/Doctrine/Orm/State/ItemProvider.php)) and collections ([CollectionProvider](https://github.com/api-platform/core/blob/main/src/Doctrine/Orm/State/CollectionProvider.php)).
+It uses [CallbackPartialPaginator](https://github.com/api-platform/core/blob/main/src/State/Pagination/CallbackPartialPaginator.php) to handle paginated contents.
+
 ```php
 <?php
 // api/src/State/BlogPostProvider.php
@@ -263,7 +266,11 @@ namespace App\State;
 
 use App\Dto\AnotherRepresentation;
 use App\Entity\Book;
+use ApiPlatform\Doctrine\Orm\State\CollectionProvider;
+use ApiPlatform\Doctrine\Orm\State\ItemProvider;
 use ApiPlatform\Metadata\Operation;
+use ApiPlatform\State\Pagination\CallbackPartialPaginator;
+use ApiPlatform\State\Pagination\PartialPaginatorInterface;
 use ApiPlatform\State\ProviderInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -273,16 +280,69 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
 final class BookRepresentationProvider implements ProviderInterface
 {
     public function __construct(
-        #[Autowire(service: 'api_platform.doctrine.orm.state.item_provider')]
-        private ProviderInterface $itemProvider,
+        private CollectionProvider $collectionProvider,
+        private ItemProvider $itemProvider,
+
+        // you can also explicitly autowire the built-in state providers:
+        // #[Autowire(service: 'api_platform.doctrine.orm.state.collection_provider')]
+        // private ProviderInterface $collectionProvider,
+        // #[Autowire(service: 'api_platform.doctrine.orm.state.item_provider')]
+        // private ProviderInterface $itemProvider,
     )
     {
     }
 
     public function provide(Operation $operation, array $uriVariables = [], array $context = []): AnotherRepresentation
     {
-        $book = $this->itemProvider->provide($operation, $uriVariables, $context);
+        if ($operation instanceof CollectionOperationInterface) {
+            return $this->provideCollection($operation, $uriVariables, $context);
+        }
 
+        return $this->provideItem($operation, $uriVariables, $context);
+    }
+
+    /**
+     * @param array<string, mixed>                                                   $uriVariables
+     * @param array<string, mixed>|array{request?: Request, resource_class?: string} $context
+     *
+     * @return PartialPaginatorInterface<BrandDTO>|BrandDTO[]
+     */
+    private function provideCollection(Operation $operation, array $uriVariables = [], array $context = []): PartialPaginatorInterface|array
+    {
+        /** @var iterable<Book> $books */
+        $books = $this->collectionProvider->provide($operation, $uriVariables, $context);
+
+        if ($entities instanceof PartialPaginatorInterface) {
+            // This handle paginated results. The var anotation ensure PHPStan knows the paginator contents type.
+            /** @var PartialPaginatorInterface<Book> $books */
+
+            return new CallbackPartialPaginator(
+                $this->createDTO(...),
+                $books,
+            );
+        }
+
+        return array_map(
+            $this->createDto(...),
+            iterator_to_array($entities),
+        );
+    }
+
+    /**
+     * @param array<string, mixed>                                                   $uriVariables
+     * @param array<string, mixed>|array{request?: Request, resource_class?: string} $context
+     */
+    private function provideItem(Operation $operation, array $uriVariables = [], array $context = []): ?BrandDTO
+    {
+        $book = $this->itemProvider->provide($operation, $uriVariables, $context);
+        if ($book instanceof Book) {
+            return $this->createDTO($book);
+        }
+
+        return null;
+    }
+
+    private function createDTO(Book $book): AnotherRepresentation {
         return new AnotherRepresentation(
             // Add DTO constructor params here.
             // $book->getTitle(),
@@ -300,10 +360,12 @@ And configure that you want to use this provider on the Book resource:
 namespace App\Entity;
 
 use ApiPlatform\Metadata\Get;
+use ApiPlatform\Metadata\GetCollection;
 use App\Dto\AnotherRepresentation;
 use App\State\BookRepresentationProvider;
 
 #[Get(output: AnotherRepresentation::class, provider: BookRepresentationProvider::class)]
+#[GetCollection(output: AnotherRepresentation::class, provider: BookRepresentationProvider::class)]
 class Book {}
 ```
 
